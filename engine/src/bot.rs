@@ -33,6 +33,8 @@ pub struct Skill {
     pub instinct: f32,
     /// How unpredictably the others play in its head, in points.
     pub wobble: f32,
+    /// Unpredictability of its own moves when it plays by instinct, in points.
+    pub slip: f32,
     /// Random error in the value of each choice, in points.
     pub noise: f32,
     /// Chance to overlook each card that was played by the others.
@@ -59,6 +61,7 @@ pub const BEST: Skill = Skill {
     ambition: 0.0,
     instinct: 1.0,
     wobble: 1.0,
+    slip: 0.0,
     noise: 0.0,
     forget: 0.0,
     reads_bids: true,
@@ -76,9 +79,7 @@ struct View {
     forbidden: Option<i32>,
     /// The table as the seat sees it: the other hands are empty.
     round: Round,
-    /// Cards each seat played this round.
-    played: [u64; SEATS],
-    /// The same cards in playing order.
+    /// The cards played this round, in playing order.
     course: Vec<(usize, u8)>,
     scores: [i32; SEATS],
     rounds_left: usize,
@@ -119,6 +120,8 @@ impl View {
             round: Round {
                 hands,
                 seen: played.iter().fold(1 << trump_card, |all, set| all | set),
+                played,
+                first: (game.dealer + 1) % SEATS,
                 bids: game.bids.map(|bid| bid.unwrap_or(0) as i8),
                 won: game.won.map(|won| won as i8),
                 turn: seat,
@@ -127,7 +130,6 @@ impl View {
                 best_seat: best.map_or(0, |(_, seat)| *seat),
                 void: game.out_of_trump,
             },
-            played,
             course: game
                 .played
                 .iter()
@@ -144,9 +146,10 @@ impl View {
     /// Overlooks some of the cards that others played in earlier tricks.
     fn forget(&mut self, chance: f32, rng: &mut fastrand::Rng) {
         for seat in (0..SEATS).filter(|s| *s != self.seat) {
-            for card in bits(self.played[seat]) {
+            for card in bits(self.round.played[seat]) {
                 if card as i8 != self.round.best && rng.f32() < chance {
                     self.round.seen &= !(1 << card);
+                    self.round.played[seat] &= !(1 << card);
                 }
             }
             self.out_of_trump[seat] &= rng.f32() >= chance;
@@ -177,13 +180,13 @@ impl View {
     }
 
     /// The logarithm of how well these hands explain the announcements.
-    fn fit_bids(&self, hands: &[u64; SEATS], skill: Skill, mind: &impl Mind) -> f32 {
+    fn fit_bids(&self, hands: &[u64; SEATS], skill: Skill, minds: [&impl Mind; SEATS]) -> f32 {
         let mut fit = 0.0;
         for place in 0..SEATS {
             let seat = (self.dealer + 1 + place) % SEATS;
             if seat != self.seat && self.announced[seat] {
-                let hand = hands[seat] | self.played[seat];
-                let wish = mind.expect(hand, self.trump_card, place, self.sum_before(place));
+                let hand = hands[seat] | self.round.played[seat];
+                let wish = minds[seat].expect(hand, self.trump_card, place, self.sum_before(place));
                 let gap = f32::from(self.round.bids[seat]) - wish;
                 fit -= gap * gap / (2.0 * skill.doubt * skill.doubt);
             }
@@ -192,11 +195,13 @@ impl View {
     }
 
     /// The logarithm of how well these hands explain the cards that were played.
-    fn fit_cards(&self, hands: &[u64; SEATS], skill: Skill, mind: &impl Mind) -> f32 {
+    fn fit_cards(&self, hands: &[u64; SEATS], skill: Skill, minds: [&impl Mind; SEATS]) -> f32 {
         let mut fit = 0.0;
         let mut round = Round {
-            hands: std::array::from_fn(|s| hands[s] | self.played[s]),
+            hands: std::array::from_fn(|s| hands[s] | self.round.played[s]),
             seen: 1 << self.trump_card,
+            played: [0; SEATS],
+            first: self.round.first,
             bids: self.round.bids,
             won: [0; SEATS],
             turn: (self.dealer + 1) % SEATS,
@@ -217,7 +222,7 @@ impl View {
                     let (mut chosen, mut top) = (0.0, f32::MIN);
                     let mut values = [0.0; 13];
                     let mut count = 0;
-                    mind.values(&round, |option, value| {
+                    minds[seat].values(&round, |option, value| {
                         if option == same {
                             chosen = value;
                         }
@@ -241,7 +246,7 @@ impl View {
         &self,
         count: usize,
         skill: Skill,
-        mind: &impl Mind,
+        minds: [&impl Mind; SEATS],
         rng: &mut fastrand::Rng,
     ) -> Vec<[u64; SEATS]> {
         let reads_bids =
@@ -251,11 +256,13 @@ impl View {
         let many = some * if reads_bids { skill.crowd } else { 1 };
         let mut deals: Vec<_> = (0..many).map(|_| self.imagine(rng)).collect();
         if reads_bids {
-            deals = choose_by(&deals, some, rng, |hands| self.fit_bids(hands, skill, mind));
+            deals = choose_by(&deals, some, rng, |hands| {
+                self.fit_bids(hands, skill, minds)
+            });
         }
         if reads_cards {
             deals = choose_by(&deals, count, rng, |hands| {
-                self.fit_cards(hands, skill, mind)
+                self.fit_cards(hands, skill, minds)
             });
         }
         deals
@@ -287,7 +294,7 @@ impl View {
         choice: u8,
         hands: &[u64; SEATS],
         skill: Skill,
-        mind: &impl Mind,
+        minds: [&impl Mind; SEATS],
         luck: u64,
     ) -> f32 {
         let mut round = self.round;
@@ -302,35 +309,35 @@ impl View {
                 let sum = (1..=later)
                     .map(|p| i32::from(round.bids[(self.dealer + p) % SEATS]))
                     .sum();
-                round.bids[seat] = mind.bid(hands[seat], self.trump_card, later, sum);
+                round.bids[seat] = minds[seat].bid(hands[seat], self.trump_card, later, sum);
             }
             round.turn = (self.dealer + 1) % SEATS;
         }
         if skill.wobble <= 0.0 {
-            round.finish([mind; SEATS]);
+            round.finish(minds);
             return self.worth(&round, skill);
         }
         let mut rng = fastrand::Rng::with_seed(luck);
         while round.hands[round.turn] != 0 {
             let card = if round.turn == self.seat {
-                mind.card(&round)
+                minds[self.seat].card(&round)
             } else {
-                wobbly(&round, skill.wobble, mind, &mut rng)
+                wobbly(&round, skill.wobble, minds[round.turn], &mut rng)
             };
             round.play(card);
         }
         self.worth(&round, skill)
     }
 
-    /// The average worth of every choice. All choices see the same deals, and
+    /// The average worth of every choice, and what instinct adds. All choices see the same deals, and
     /// clearly worse ones drop out early.
     fn compare(
         &self,
         choices: &[u8],
         skill: Skill,
-        mind: &impl Mind,
+        minds: [&impl Mind; SEATS],
         rng: &mut fastrand::Rng,
-    ) -> Vec<f32> {
+    ) -> (Vec<f32>, Vec<f32>) {
         let cards: usize = self.sizes.iter().sum();
         let reading = if self.reads_cards(skill) {
             skill.pool * self.course.len()
@@ -341,17 +348,19 @@ impl View {
         let mut worths: Vec<Vec<f32>> = vec![Vec::new(); choices.len()];
         let mut bonus = vec![0.0; choices.len()];
         if skill.instinct > 0.0 && self.announced[self.seat] {
-            mind.values(&self.round, |card, value| {
+            minds[self.seat].judge(&self.round, |card, value| {
                 if let Some(i) = choices.iter().position(|c| *c == card) {
                     bonus[i] = skill.instinct * value;
                 }
             });
         } else if skill.instinct > 0.0 {
             let place = (self.seat + SEATS - self.dealer - 1) % SEATS;
-            let wish = mind.expect(self.hand, self.trump_card, place, self.sum_before(place));
-            for (bonus, bid) in bonus.iter_mut().zip(choices) {
-                *bonus = -skill.instinct * 3.0 * (f32::from(*bid) - wish).powi(2);
-            }
+            let mut i = 0;
+            let mind = minds[self.seat];
+            mind.judge_bids(&self.round, self.trump_card, place, choices, |_, value| {
+                bonus[i] = skill.instinct * value;
+                i += 1;
+            });
         }
         let mut open: Vec<usize> = (0..choices.len()).collect();
         while open.len() > 1 {
@@ -361,34 +370,44 @@ impl View {
                 break;
             }
             time -= count * cost;
-            for hands in &self.deals(count, skill, mind, rng) {
+            for hands in &self.deals(count, skill, minds, rng) {
                 let luck = rng.u64(..);
                 for i in &open {
-                    worths[*i]
-                        .push(bonus[*i] + self.play_out(choices[*i], hands, skill, mind, luck));
+                    worths[*i].push(self.play_out(choices[*i], hands, skill, minds, luck));
                 }
             }
             let best = open
                 .iter()
                 .copied()
-                .max_by(|a, b| mean(&worths[*a]).total_cmp(&mean(&worths[*b])))
+                .max_by(|a, b| {
+                    let [a, b] = [a, b].map(|i| bonus[*i] + mean(&worths[*i]));
+                    a.total_cmp(&b)
+                })
                 .unwrap_or(0);
             let lead = worths[best].clone();
-            open.retain(|i| *i == best || !clearly_better(&lead, &worths[*i], skill.sure));
+            open.retain(|i| {
+                let head = bonus[best] - bonus[*i];
+                *i == best || !clearly_better(&lead, &worths[*i], head, skill.sure)
+            });
         }
-        worths.iter().map(|w| mean(w)).collect()
+        (worths.iter().map(|w| mean(w)).collect(), bonus)
     }
 }
 
+/// The usual random error that turns values into chances (Gumbel's law).
+fn surprise(rng: &mut fastrand::Rng) -> f32 {
+    -(-(1.0 - rng.f32()).ln()).max(1e-9).ln()
+}
+
 /// A card from someone who does not always play what this network would.
-fn wobbly(round: &Round, wobble: f32, mind: &impl Mind, rng: &mut fastrand::Rng) -> u8 {
+pub fn wobbly(round: &Round, wobble: f32, mind: &impl Mind, rng: &mut fastrand::Rng) -> u8 {
     let options = round.distinct();
     if options & (options - 1) == 0 {
         return options.trailing_zeros() as u8;
     }
     let (mut best, mut best_value) = (0, f32::MIN);
     mind.values(round, |card, value| {
-        let value = value - wobble * (-(1.0 - rng.f32()).ln()).max(1e-9).ln();
+        let value = value + wobble * surprise(rng);
         if value > best_value {
             (best, best_value) = (card, value);
         }
@@ -401,7 +420,7 @@ fn mean(values: &[f32]) -> f32 {
 }
 
 /// Whether the lead over the same deals is more than luck.
-fn clearly_better(lead: &[f32], other: &[f32], sure: f32) -> bool {
+fn clearly_better(lead: &[f32], other: &[f32], head: f32, sure: f32) -> bool {
     let n = lead.len() as f32;
     let gap = mean(lead) - mean(other);
     let spread: f32 = lead
@@ -410,7 +429,7 @@ fn clearly_better(lead: &[f32], other: &[f32], sure: f32) -> bool {
         .map(|(a, b)| (a - b - gap).powi(2))
         .sum();
     // One more unlucky deal is always possible.
-    gap > sure * ((spread + 25.0) / (n * n)).sqrt()
+    gap + head > sure * ((spread + 25.0) / (n * n)).sqrt()
 }
 
 /// Draws `count` deals by how well they fit. Likely ones can come several times.
@@ -456,6 +475,7 @@ fn pick(values: &[f32], skill: Skill, rng: &mut fastrand::Rng) -> usize {
 pub struct Thought {
     pub action: Move,
     pub choices: Vec<u8>,
+    /// What the search found, without the first instinct.
     pub values: Vec<f32>,
     /// The table as the seat saw it.
     pub round: Round,
@@ -464,9 +484,16 @@ pub struct Thought {
     pub sum: i32,
 }
 
-/// Decides for the seat whose turn it is.
-pub fn think(game: &Game, skill: Skill, mind: &impl Mind, rng: &mut fastrand::Rng) -> Thought {
+/// Decides for the seat whose turn it is. `minds` are how it believes that each
+/// seat thinks, its own included.
+pub fn think(
+    game: &Game,
+    skill: Skill,
+    minds: [&impl Mind; SEATS],
+    rng: &mut fastrand::Rng,
+) -> Thought {
     let seat = game.turn;
+    let mind = minds[seat];
     let mut view = View::new(game, seat);
     if skill.forget > 0.0 {
         view.forget(skill.forget, rng);
@@ -488,15 +515,37 @@ pub fn think(game: &Game, skill: Skill, mind: &impl Mind, rng: &mut fastrand::Rn
     let mut values = Vec::new();
     let mut chosen = if skill.effort == 0 {
         if bidding {
-            mind.bid(view.hand, view.trump_card, place, sum) as u8
+            let mut best = (0, f32::MIN);
+            mind.judge_bids(
+                &view.round,
+                view.trump_card,
+                place,
+                &choices,
+                |bid, value| {
+                    let value = value + skill.slip * surprise(rng);
+                    if value > best.1 && view.forbidden != Some(i32::from(bid)) {
+                        best = (bid, value);
+                    }
+                },
+            );
+            best.0
+        } else if skill.slip > 0.0 {
+            wobbly(&view.round, skill.slip, mind, rng)
         } else {
-            mind.card(&view.round)
+            let mut best = (0, f32::MIN);
+            mind.judge(&view.round, |card, value| {
+                if value > best.1 {
+                    best = (card, value);
+                }
+            });
+            best.0
         }
     } else if choices.len() == 1 {
         choices[0]
     } else {
-        values = view.compare(&choices, skill, mind, rng);
-        let mut allowed = values.clone();
+        let bonus;
+        (values, bonus) = view.compare(&choices, skill, minds, rng);
+        let mut allowed: Vec<f32> = values.iter().zip(&bonus).map(|(v, b)| v + b).collect();
         if bidding
             && let Some(i) = choices
                 .iter()
@@ -530,17 +579,17 @@ pub fn think(game: &Game, skill: Skill, mind: &impl Mind, rng: &mut fastrand::Rn
 }
 
 pub fn choose(game: &Game, skill: Skill, mind: &impl Mind, rng: &mut fastrand::Rng) -> Move {
-    think(game, skill, mind, rng).action
+    think(game, skill, [mind; SEATS], rng).action
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::Phase;
-    use crate::net::Net;
+    use crate::net::Champion;
 
-    fn champion() -> Net {
-        Net::from_bytes(include_bytes!("champion.net"))
+    fn champion() -> Champion {
+        Champion::new()
     }
 
     /// Calls `look` before every move of a match between four bots.
@@ -573,6 +622,7 @@ mod tests {
             ambition: 0.0,
             instinct: 0.0,
             wobble: 0.0,
+            slip: 0.0,
             noise: 3.0,
             forget: 0.5,
             reads_bids: false,
@@ -602,7 +652,7 @@ mod tests {
         let mut rng = fastrand::Rng::with_seed(11);
         play(Skill { effort: 0, ..BEST }, 11, |game| {
             let view = View::new(game, game.turn);
-            let mut deals = view.deals(3, BEST, &brain, &mut rng);
+            let mut deals = view.deals(3, BEST, [&brain; SEATS], &mut rng);
             assert_eq!(deals.len(), 3);
             deals.push(view.imagine(&mut rng));
             for hands in &deals {

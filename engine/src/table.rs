@@ -3,14 +3,13 @@ use crate::{
     bot,
     cards::Card,
     game::{Game, Move, Phase, ROUNDS, SEATS, cards_in_round},
-    net::Net,
+    net::Champion,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, time::Duration};
 
 /// The strongest network from the laboratory.
-const CHAMPION: &[u8] = include_bytes!("champion.net");
 const BOT_NAMES: [&str; SEATS] = ["Anton", "Berta", "Cäsar", "Dora"];
 const BOT_PAUSE: Duration = Duration::from_millis(1000);
 const TRICK_PAUSE: Duration = Duration::from_millis(2200);
@@ -61,7 +60,7 @@ pub struct Table {
     next_step: Duration,
     last_company: Duration,
     rng: fastrand::Rng,
-    net: Net,
+    net: Champion,
     /// The luck of the bots in this match. It depends on the number of moves
     /// only, so a repeated match goes on in the same way.
     bot_seed: u64,
@@ -79,7 +78,7 @@ impl Table {
             next_step: now,
             last_company: now,
             rng,
-            net: Net::from_bytes(CHAMPION),
+            net: Champion::new(),
             bot_seed: 0,
             bot_moves: Vec::new(),
             known_moves: VecDeque::new(),

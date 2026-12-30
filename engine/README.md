@@ -14,17 +14,22 @@ cargo test --release
 Nobody told the bot any strategy. It learned in two steps, and thinks ahead when it plays.
 
 1. **Evolution** (`src/brain.rs`, `lab evolve`). A small neural network began with random numbers. In every generation 200 mutants of the champion play the same cards, and the champion moves towards those that scored more than their rivals.
-2. **Expert iteration** (`src/net.rs`, `lab school`). The bot with search plays against itself and notes how good it found every choice. A larger network learns to see that at a glance. The search then thinks with the new network and becomes the next teacher. The first teacher was the winner of the evolution.
-3. **Search while playing** (`src/bot.rs`). The bot imagines many deals of the cards it cannot see. Deals that explain what the others announced and played come more often. The network plays every choice to the end of the round, and the bot takes the best one. It never looks at hidden cards.
+2. **Expert iteration** (`src/net.rs`, `lab collect` and `lab train`). The bot with search notes how good it found every choice. Networks learn to see that at a glance. The search then thinks with the new networks and becomes the next teacher. The bot learns at tables with a crowd of others: itself, careless copies, bots from several stages of the evolution and the old bot by hand. That keeps it from relying on everybody playing like itself.
+3. **Search while playing** (`src/bot.rs`). The bot imagines many deals of the cards it cannot see. Deals that explain what the others announced and played come more often. Every choice is played to the end of the round, with others who are a little unpredictable, and clearly worse choices are dropped early. It never looks at hidden cards.
 
-`src/champion.net` is the network in the game. `generations` keeps some brains from the evolution: the number is the generation.
+`src/champion` holds the networks in the game. `fast` plays the imagined rounds. `judge` values the cards and `bidder` the announcements once for each real decision. They see more, and their first instinct counts next to the search. `generations` keeps some brains from the evolution: the number is the generation.
 
 ## The laboratory
 
 ```sh
-cargo run --release --bin lab -- evolve runs/1 1500
-cargo run --release --bin lab -- school runs/2 generations/01500.brain 6 800 20
-cargo run --release --bin lab -- arena 400 old src/champion.net src/champion.net,samples=0
+cargo build --release --bin lab
+cd src/champion
+lab=../../target/release/lab; g=../../generations
+$lab evolve runs/1 1500
+$lab collect fast.net/judge.net/bidder.net new.les 6000 10 1 $g/00050.brain $g/00100.brain $g/01500.brain
+$lab train judge judge.net new-judge.net 40 0.002 exam.les new.les
+$lab arena 1000 old fast.net/judge.net/bidder.net fast.net/judge.net/bidder.net,effort=0
+$lab arena 1000 $g/01500.brain,effort=0+old+fast.net fast.net/judge.net/bidder.net
 ```
 
-`evolve` takes about 10 minutes on 20 threads and `school` about an hour. `arena` lets one bot play whole matches against three equal rivals, with the same cards in every seat. `old` is the bot from before the evolution. The settings after a file name are the fields of `Skill` in `src/bot.rs`.
+`evolve` takes about 10 minutes on 20 threads. `collect` writes down about 1.6 million decisions in 7 minutes, and `train` compares the network with the search on `exam.les`, another collected file. `arena` lets one bot play whole matches against three rivals, with the same cards in every seat. `old` is the bot from before the evolution. The settings after a file name are the fields of `Skill` in `src/bot.rs`.

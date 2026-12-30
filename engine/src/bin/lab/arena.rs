@@ -4,14 +4,15 @@ use crate::old_bot;
 use aufzug::bot::{BEST, Skill, choose};
 use aufzug::brain::Brain;
 use aufzug::game::{Game, Phase, ROUNDS, SEATS};
-use aufzug::net::{GENES, Net};
+use aufzug::net::{Bidder, Champion, Fast, Judge};
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
 enum Player {
     Old,
     New(Skill, Brain),
-    Net(Skill, Net),
+    Net(Skill, Champion),
+    Fast(Skill, Fast),
 }
 
 /// `old`, or `<brain file>[,effort=0][,noise=1][,forget=0.5][,misjudge=1][,blunder=0.1][,deaf]`.
@@ -20,7 +21,7 @@ fn player(text: &str) -> Player {
         return Player::Old;
     }
     let mut parts = text.split(',');
-    let bytes = std::fs::read(parts.next().expect("brain")).expect("brain file");
+    let file = parts.next().expect("brain");
     let mut skill = BEST;
     for part in parts {
         let (key, value) = part.split_once('=').unwrap_or((part, "0"));
@@ -28,7 +29,6 @@ fn player(text: &str) -> Player {
         match key {
             "effort" => skill.effort = number as usize,
             "crowd" => skill.crowd = number as usize,
-            "sure" => skill.sure = number,
             "trust" => skill.trust = number,
             "pool" => skill.pool = number as usize,
             "ambition" => skill.ambition = number,
@@ -36,6 +36,8 @@ fn player(text: &str) -> Player {
             "envy" => skill.envy = number,
             "instinct" => skill.instinct = number,
             "wobble" => skill.wobble = number,
+            "slip" => skill.slip = number,
+            "sure" => skill.sure = number,
             "noise" => skill.noise = number,
             "forget" => skill.forget = number,
             "misjudge" => skill.misjudge = number,
@@ -44,10 +46,26 @@ fn player(text: &str) -> Player {
             _ => panic!("unknown {key}"),
         }
     }
-    if bytes.len() == 4 * GENES {
-        Player::Net(skill, Net::from_bytes(&bytes))
+    if file.contains(".net/") {
+        Player::Net(skill, champion(file))
+    } else if file.ends_with(".net") {
+        Player::Fast(skill, Fast::from_bytes(&read(file)))
     } else {
-        Player::New(skill, Brain::from_bytes(&bytes))
+        Player::New(skill, Brain::from_bytes(&read(file)))
+    }
+}
+
+fn read(file: &str) -> Vec<u8> {
+    std::fs::read(file).expect("net")
+}
+
+/// Three networks: `<fast>/<judge>/<bidder>`.
+pub fn champion(files: &str) -> Champion {
+    let files: Vec<&str> = files.split('/').collect();
+    Champion {
+        fast: Fast::from_bytes(&read(files[0])),
+        judge: Judge::from_bytes(&read(files[1])),
+        bidder: Bidder::from_bytes(&read(files[2])),
     }
 }
 
@@ -74,6 +92,10 @@ fn duel(challenger: &Player, rivals: &[Player], matches: usize) -> [f64; 7] {
                 _ => &rivals[(left + i / SEATS) % rivals.len()],
             };
             match player {
+                Player::Fast(skill, net) => {
+                    let action = choose(&game, *skill, net, &mut rng);
+                    game.act(action).expect("allowed move");
+                }
                 Player::Net(skill, net) => {
                     let action = choose(&game, *skill, net, &mut rng);
                     game.act(action).expect("allowed move");
@@ -139,7 +161,7 @@ pub fn run(args: &[String]) {
     println!("points rivals   lead ±err  wins  hits  ms/move slowest  player");
     for name in &args[2..] {
         let r = duel(&player(name), &rivals, matches);
-        let short = name.rsplit('/').next().unwrap_or(name);
+        let short = name;
         println!(
             "{:6.1} {:6.1} {:6.1} {:4.1} {:4.0}% {:4.0}% {:7.2} {:7.1}  {short}",
             r[0],

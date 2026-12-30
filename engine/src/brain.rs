@@ -69,6 +69,10 @@ pub fn bits(mut set: u64) -> impl Iterator<Item = u8> {
 pub struct Round {
     pub hands: [u64; SEATS],
     pub seen: u64,
+    /// Cards each seat played.
+    pub played: [u64; SEATS],
+    /// The seat that announced and led first.
+    pub first: usize,
     pub bids: [i8; SEATS],
     pub won: [i8; SEATS],
     pub turn: usize,
@@ -84,6 +88,29 @@ pub struct Round {
 pub trait Mind {
     /// The value of every distinct card. Values are only comparable with each other.
     fn values(&self, round: &Round, look: impl FnMut(u8, f32));
+
+    /// A closer look at the same, for real decisions.
+    fn judge(&self, round: &Round, look: impl FnMut(u8, f32)) {
+        self.values(round, look);
+    }
+
+    /// A closer look at announcements, given who announced what before.
+    fn judge_bids(
+        &self,
+        round: &Round,
+        trump_card: u8,
+        place: usize,
+        bids: &[u8],
+        mut look: impl FnMut(u8, f32),
+    ) {
+        let sum = (0..place)
+            .map(|p| i32::from(round.bids[(round.first + p) % SEATS]))
+            .sum();
+        let wish = self.expect(round.hands[round.turn], trump_card, place, sum);
+        for bid in bids {
+            look(*bid, -3.0 * (f32::from(*bid) - wish).powi(2));
+        }
+    }
 
     /// The number of tricks a hand should make, before rounding.
     /// `place` counts the seats that announced before and `sum` their tricks.
@@ -136,6 +163,7 @@ impl Round {
         self.hands[seat] &= !(1 << card);
         self.void[seat] |= card < 39;
         self.seen |= 1 << card;
+        self.played[seat] |= 1 << card;
         if card as i8 > self.best {
             self.best = card as i8;
             self.best_seat = seat;
@@ -343,6 +371,8 @@ pub fn deal(cards: usize, first: usize, rng: &mut fastrand::Rng) -> (Round, u8) 
     let round = Round {
         hands,
         seen: 1 << trump_card,
+        played: [0; SEATS],
+        first,
         bids: [0; SEATS],
         won: [0; SEATS],
         turn: first,

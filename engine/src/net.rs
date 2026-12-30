@@ -9,19 +9,89 @@ const PLAIN: usize = 34;
 const TRUMP_RANKS: usize = 12;
 const RANKS: usize = TRUMP_RANKS + 22;
 pub const STATE: usize = PLAIN + RANKS;
+/// What only the careful network sees: the cards that every seat played, its own
+/// hand and the unseen cards by rank, and the announcements by place.
+pub const HISTORY: usize = 5 * 26 + SEATS + 3 * 2;
 pub const CARD: usize = 18;
-pub const HIDDEN: usize = 32;
-pub const DEEP: usize = 16;
 pub const BID: usize = 18;
+pub const BIDS: usize = 64;
 pub const BID_HIDDEN: usize = 16;
-/// Weights are stored input by input, so that sums run over whole hidden layers.
-/// Inputs to the first layer, first to second layer with its offsets, output.
-pub const PLAY_GENES: usize = HIDDEN * (STATE + CARD) + DEEP * (HIDDEN + 1) + DEEP + CARD;
-pub const GENES: usize = PLAY_GENES + BID_HIDDEN * BID + BID_HIDDEN + BID;
+/// The share of the weights that value cards: inputs to the first layer, first
+/// to second layer with its offsets, output. Weights are stored input by input,
+/// so that sums run over whole layers.
+pub const fn play_genes(state: usize, wide: usize, deep: usize) -> usize {
+    wide * (state + CARD) + deep * (wide + 1) + deep + CARD
+}
 
+pub const fn genes_of(state: usize, wide: usize, deep: usize) -> usize {
+    play_genes(state, wide, deep) + BID_HIDDEN * BID + BID_HIDDEN + BID
+}
+
+/// A network with this many inputs about the table and two layers of these sizes.
 #[derive(Clone, Debug)]
-pub struct Net {
+pub struct Net<const TABLE: usize, const WIDE: usize, const DEEP: usize> {
     pub genes: Vec<f32>,
+}
+
+/// Plays whole rounds in the head of the bot, so it has to be fast.
+pub type Fast = Net<STATE, 32, 16>;
+/// Looks once at each real decision.
+pub type Judge = Net<{ STATE + HISTORY }, 128, 32>;
+
+/// Looks once at each real announcement.
+pub type Bidder = Net<BIDS, 128, 32>;
+
+/// The three together.
+#[derive(Clone, Debug)]
+pub struct Champion {
+    pub fast: Fast,
+    pub judge: Judge,
+    pub bidder: Bidder,
+}
+
+impl Champion {
+    /// The networks that play in the game.
+    pub fn new() -> Self {
+        Self {
+            fast: Fast::from_bytes(include_bytes!("champion/fast.net")),
+            judge: Judge::from_bytes(include_bytes!("champion/judge.net")),
+            bidder: Bidder::from_bytes(include_bytes!("champion/bidder.net")),
+        }
+    }
+}
+
+impl Default for Champion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mind for Champion {
+    fn values(&self, round: &Round, look: impl FnMut(u8, f32)) {
+        self.fast.values(round, look);
+    }
+
+    fn expect(&self, hand: u64, trump_card: u8, place: usize, sum: i32) -> f32 {
+        self.fast.expect(hand, trump_card, place, sum)
+    }
+
+    fn judge(&self, round: &Round, look: impl FnMut(u8, f32)) {
+        self.judge.values(round, look);
+    }
+
+    fn judge_bids(
+        &self,
+        round: &Round,
+        trump_card: u8,
+        place: usize,
+        bids: &[u8],
+        mut look: impl FnMut(u8, f32),
+    ) {
+        let mut state = [0.0; BIDS];
+        let options = weigh_bids(round, trump_card, place, bids, &mut state);
+        self.bidder
+            .score(&state, &options, |i, value| look(bids[i], value));
+    }
 }
 
 pub fn bend(x: f32) -> f32 {
@@ -41,6 +111,70 @@ fn mix<const H: usize>(layer: &mut [f32; H], weights: &[f32], input: &[f32]) {
 
 fn dot(weights: &[f32], input: &[f32]) -> f32 {
     weights.iter().zip(input).map(|(w, x)| w * x).sum()
+}
+
+/// What a seat sees when it takes a closer look at its announcement, for the
+/// whole hand and for every announcement in question.
+pub fn weigh_bids(
+    round: &Round,
+    trump_card: u8,
+    place: usize,
+    bids: &[u8],
+    state: &mut [f32],
+) -> Vec<[f32; CARD]> {
+    let hand = round.hands[round.turn];
+    let cards = hand.count_ones() as usize;
+    let mut sum = 0;
+    state.fill(0.0);
+    for before in 0..place {
+        let bid = round.bids[(round.first + before) % SEATS];
+        sum += i32::from(bid);
+        state[48 + 2 * before] = f32::from(bid) / 3.0;
+        state[49 + 2 * before] = f32::from(bid) / cards as f32;
+    }
+    let plain = weigh(hand, trump_card, place, sum);
+    state[..BID].copy_from_slice(&plain);
+    ranks(hand, &mut state[BID..]);
+    state[44 + place] = 1.0;
+    state[54 + cards - 3] = 1.0;
+    let likely = 4.0 * (plain[3] + plain[5]);
+    let option = |bid: &u8| {
+        let mut option = [0.0; CARD];
+        option[usize::from(*bid)] = 1.0;
+        let bid = f32::from(*bid);
+        option[13] = bid / cards as f32;
+        option[14] = (bid - likely) / 3.0;
+        option[15] = (bid - likely).abs() / 3.0;
+        option[16] = (sum as f32 + bid - cards as f32) / 4.0;
+        option[17] = f32::from(place == 3) * option[16];
+        option
+    };
+    bids.iter().map(option).collect()
+}
+
+/// Counts the cards of each rank, trumps apart.
+fn ranks(cards: u64, counts: &mut [f32]) {
+    for card in bits(cards) {
+        let rank = if card >= 39 { card - 39 } else { 13 + card / 3 };
+        counts[usize::from(rank)] += 0.5;
+    }
+}
+
+/// Fills in `HISTORY`.
+pub fn remember(round: &Round, state: &mut [f32]) {
+    let seat = round.turn;
+    let hand = round.hands[seat];
+    state.fill(0.0);
+    for other in 1..SEATS {
+        let s = (seat + other) % SEATS;
+        ranks(round.played[s], &mut state[(other - 1) * 26..]);
+        let cards = (hand | round.played[seat]).count_ones() as f32;
+        state[134 + 2 * (other - 1)] = f32::from(round.bids[s]) / 3.0;
+        state[135 + 2 * (other - 1)] = f32::from(round.bids[s]) / cards;
+    }
+    ranks(hand, &mut state[78..]);
+    ranks(ALL & !hand & !round.seen, &mut state[104..]);
+    state[130 + (seat + SEATS - round.first) % SEATS] = 1.0;
 }
 
 /// What the seat to move sees, for the whole hand and for every distinct card.
@@ -221,9 +355,9 @@ pub fn weigh(hand: u64, trump_card: u8, place: usize, sum: i32) -> [f32; BID] {
     ]
 }
 
-impl Net {
+impl<const TABLE: usize, const WIDE: usize, const DEEP: usize> Net<TABLE, WIDE, DEEP> {
     pub fn new(genes: Vec<f32>) -> Self {
-        assert_eq!(genes.len(), GENES);
+        assert_eq!(genes.len(), genes_of(TABLE, WIDE, DEEP));
         Self { genes }
     }
 
@@ -236,28 +370,20 @@ impl Net {
         Self::new(genes.collect())
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.genes.iter().flat_map(|g| g.to_le_bytes()).collect()
-    }
-}
-
-impl Mind for Net {
-    fn values(&self, round: &Round, mut look: impl FnMut(u8, f32)) {
-        let mut state = [0.0; STATE];
-        let mut cards = [[0.0; CARD]; 13];
-        let mut names = [0; 13];
-        let mut count = 0;
-        look_at(round, &mut state, |card, input| {
-            (names[count], cards[count]) = (card, *input);
-            count += 1;
-        });
-        let mut base = [0.0; HIDDEN];
-        mix(&mut base, &self.genes[..HIDDEN * STATE], &state);
-        let weights = &self.genes[HIDDEN * STATE..HIDDEN * (STATE + CARD)];
-        let (second, out) =
-            self.genes[HIDDEN * (STATE + CARD)..PLAY_GENES].split_at(DEEP * (HIDDEN + 1));
-        let (second, offsets) = second.split_at(DEEP * HIDDEN);
-        for (card, input) in names.iter().zip(&cards).take(count) {
+    /// The value of every option at this table.
+    fn score(
+        &self,
+        state: &[f32; TABLE],
+        options: &[[f32; CARD]],
+        mut look: impl FnMut(usize, f32),
+    ) {
+        let mut base = [0.0; WIDE];
+        mix(&mut base, &self.genes[..WIDE * TABLE], state);
+        let weights = &self.genes[WIDE * TABLE..WIDE * (TABLE + CARD)];
+        let (second, out) = self.genes[WIDE * (TABLE + CARD)..play_genes(TABLE, WIDE, DEEP)]
+            .split_at(DEEP * (WIDE + 1));
+        let (second, offsets) = second.split_at(DEEP * WIDE);
+        for (i, input) in options.iter().enumerate() {
             let mut layer = base;
             mix(&mut layer, weights, input);
             layer.iter_mut().for_each(|x| *x = bend(*x));
@@ -265,13 +391,35 @@ impl Mind for Net {
             top.copy_from_slice(offsets);
             mix(&mut top, second, &layer);
             let deep: f32 = top.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
-            look(*card, deep + dot(&out[DEEP..], input));
+            look(i, deep + dot(&out[DEEP..], input));
         }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.genes.iter().flat_map(|g| g.to_le_bytes()).collect()
+    }
+}
+
+impl<const TABLE: usize, const WIDE: usize, const DEEP: usize> Mind for Net<TABLE, WIDE, DEEP> {
+    fn values(&self, round: &Round, mut look: impl FnMut(u8, f32)) {
+        let mut state = [0.0; TABLE];
+        let (plain, history) = state.split_first_chunk_mut::<STATE>().expect("inputs");
+        if !history.is_empty() {
+            remember(round, history);
+        }
+        let mut cards = [[0.0; CARD]; 13];
+        let mut names = [0; 13];
+        let mut count = 0;
+        look_at(round, plain, |card, input| {
+            (names[count], cards[count]) = (card, *input);
+            count += 1;
+        });
+        self.score(&state, &cards[..count], |i, value| look(names[i], value));
     }
 
     fn expect(&self, hand: u64, trump_card: u8, place: usize, sum: i32) -> f32 {
         let input = weigh(hand, trump_card, place, sum);
-        let genes = &self.genes[PLAY_GENES..];
+        let genes = &self.genes[play_genes(TABLE, WIDE, DEEP)..];
         let mut layer = [0.0; BID_HIDDEN];
         mix(&mut layer, &genes[..BID_HIDDEN * BID], &input);
         let out = &genes[BID_HIDDEN * BID..];
@@ -287,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_network_only_values_allowed_cards() {
-        let net = Net::from_bytes(include_bytes!("champion.net"));
+        let net = Champion::new();
         let mut rng = fastrand::Rng::with_seed(3);
         for cards in 3..=12 {
             let (round, trump_card) = deal(cards, 0, &mut rng);
