@@ -51,8 +51,8 @@ pub struct Skill {
 const BATCH: usize = 16;
 
 pub const BEST: Skill = Skill {
-    effort: 20,
-    doubt: 0.8,
+    effort: 12,
+    doubt: 0.45,
     envy: 1.0,
     trust: 0.7,
     pool: 2,
@@ -60,7 +60,7 @@ pub const BEST: Skill = Skill {
     sure: 2.5,
     ambition: 0.0,
     instinct: 1.0,
-    wobble: 1.0,
+    wobble: 0.5,
     slip: 0.0,
     noise: 0.0,
     forget: 0.0,

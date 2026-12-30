@@ -32,4 +32,4 @@ $lab arena 1000 old fast.net/judge.net/bidder.net fast.net/judge.net/bidder.net,
 $lab arena 1000 $g/01500.brain,effort=0+old+fast.net fast.net/judge.net/bidder.net
 ```
 
-`evolve` takes about 10 minutes on 20 threads. `collect` writes down about 1.6 million decisions in 7 minutes, and `train` compares the network with the search on `exam.les`, another collected file. `arena` lets one bot play whole matches against three rivals, with the same cards in every seat. `old` is the bot from before the evolution. The settings after a file name are the fields of `Skill` in `src/bot.rs`.
+`evolve` takes about 10 minutes on 20 threads. `collect` writes down about 1.6 million decisions in 7 minutes, and `train` compares the network with the search on `exam.les`, another collected file. `pack` writes three networks at half the size, as they are in `src/champion`. `arena` lets one bot play whole matches against three rivals, with the same cards in every seat. `old` is the bot from before the evolution. The settings after a file name are the fields of `Skill` in `src/bot.rs`.

@@ -4,14 +4,21 @@ use crate::old_bot;
 use aufzug::bot::{BEST, Skill, choose};
 use aufzug::brain::Brain;
 use aufzug::game::{Game, Phase, ROUNDS, SEATS};
-use aufzug::net::{Bidder, Champion, Fast, Judge};
+use aufzug::net::{Bidder, Champion, Fast, HISTORY, Judge, Net, STATE, Team, genes_of};
 use std::time::Instant;
+
+/// The smaller networks from before.
+type OldFast = Net<STATE, 32, 16>;
+type OldJudge = Net<{ STATE + HISTORY }, 128, 32>;
+/// The size of such a file in bytes.
+const OLD_FAST: usize = 4 * genes_of(STATE, 32, 16);
 
 #[derive(Clone, Debug)]
 enum Player {
     Old,
     New(Skill, Brain),
     Net(Skill, Champion),
+    Small(Skill, Team<OldFast, OldJudge>),
     Fast(Skill, Fast),
 }
 
@@ -47,7 +54,18 @@ fn player(text: &str) -> Player {
         }
     }
     if file.contains(".net/") {
-        Player::Net(skill, champion(file))
+        let files: Vec<Vec<u8>> = file.split('/').map(read).collect();
+        if files[0].len() != OLD_FAST {
+            return Player::Net(skill, champion(file));
+        }
+        Player::Small(
+            skill,
+            Team {
+                fast: OldFast::from_bytes(&files[0]),
+                judge: OldJudge::from_bytes(&files[1]),
+                bidder: Bidder::from_bytes(&files[2]),
+            },
+        )
     } else if file.ends_with(".net") {
         Player::Fast(skill, Fast::from_bytes(&read(file)))
     } else {
@@ -97,6 +115,10 @@ fn duel(challenger: &Player, rivals: &[Player], matches: usize) -> [f64; 7] {
                     game.act(action).expect("allowed move");
                 }
                 Player::Net(skill, net) => {
+                    let action = choose(&game, *skill, net, &mut rng);
+                    game.act(action).expect("allowed move");
+                }
+                Player::Small(skill, net) => {
                     let action = choose(&game, *skill, net, &mut rng);
                     game.act(action).expect("allowed move");
                 }

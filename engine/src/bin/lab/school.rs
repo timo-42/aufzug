@@ -525,11 +525,11 @@ fn train<const TABLE: usize, const HIDDEN: usize, const DEEP: usize>(
 /// `lab train <fast, judge or bidder> <first net or -> <new net> <epochs> <rate> <exam file> <lesson files>…`
 pub fn teach(args: &[String]) {
     if args[0] == "judge" {
-        teach_net::<{ STATE + HISTORY }, 128, 32>(&args[1..]);
+        teach_net::<{ STATE + HISTORY }, 256, 32>(&args[1..]);
     } else if args[0] == "bidder" {
         teach_net::<BIDS, 128, 32>(&args[1..]);
     } else {
-        teach_net::<STATE, 32, 16>(&args[1..]);
+        teach_net::<STATE, 64, 16>(&args[1..]);
     }
 }
 
@@ -567,4 +567,15 @@ fn teach_net<const TABLE: usize, const HIDDEN: usize, const DEEP: usize>(args: &
         after.1,
         start.elapsed().as_secs()
     );
+}
+
+/// `lab pack <champion> <folder>`: writes the three networks for the game.
+pub fn pack(args: &[String]) {
+    let team = crate::arena::champion(&args[0]);
+    let save = |name: &str, bytes: Vec<u8>| {
+        fs::write(format!("{}/{name}.net", args[1]), bytes).expect("save");
+    };
+    save("fast", team.fast.pack());
+    save("judge", team.judge.pack());
+    save("bidder", team.bidder.pack());
 }

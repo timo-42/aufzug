@@ -34,20 +34,23 @@ pub struct Net<const TABLE: usize, const WIDE: usize, const DEEP: usize> {
 }
 
 /// Plays whole rounds in the head of the bot, so it has to be fast.
-pub type Fast = Net<STATE, 32, 16>;
+pub type Fast = Net<STATE, 64, 16>;
 /// Looks once at each real decision.
-pub type Judge = Net<{ STATE + HISTORY }, 128, 32>;
+pub type Judge = Net<{ STATE + HISTORY }, 256, 32>;
 
 /// Looks once at each real announcement.
 pub type Bidder = Net<BIDS, 128, 32>;
 
 /// The three together.
 #[derive(Clone, Debug)]
-pub struct Champion {
-    pub fast: Fast,
-    pub judge: Judge,
+pub struct Team<F, J> {
+    pub fast: F,
+    pub judge: J,
     pub bidder: Bidder,
 }
+
+/// The networks that play in the game.
+pub type Champion = Team<Fast, Judge>;
 
 impl Champion {
     /// The networks that play in the game.
@@ -66,7 +69,7 @@ impl Default for Champion {
     }
 }
 
-impl Mind for Champion {
+impl<F: Mind, J: Mind> Mind for Team<F, J> {
     fn values(&self, round: &Round, look: impl FnMut(u8, f32)) {
         self.fast.values(round, look);
     }
@@ -361,7 +364,18 @@ impl<const TABLE: usize, const WIDE: usize, const DEEP: usize> Net<TABLE, WIDE, 
         Self { genes }
     }
 
+    /// Reads the output of `to_bytes` or `pack`.
     pub fn from_bytes(bytes: &[u8]) -> Self {
+        let (step, small) = bytes.split_first_chunk::<4>().expect("network");
+        if small.len() == 2 * genes_of(TABLE, WIDE, DEEP) {
+            let step = f32::from_le_bytes(*step);
+            let genes = small.as_chunks::<2>().0.iter();
+            return Self::new(
+                genes
+                    .map(|b| step * f32::from(i16::from_le_bytes(*b)))
+                    .collect(),
+            );
+        }
         let genes = bytes
             .as_chunks::<4>()
             .0
@@ -393,6 +407,20 @@ impl<const TABLE: usize, const WIDE: usize, const DEEP: usize> Net<TABLE, WIDE, 
             let deep: f32 = top.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
             look(i, deep + dot(&out[DEEP..], input));
         }
+    }
+
+    /// Half as large as `to_bytes`: rounds every weight to one of 65,535 steps.
+    pub fn pack(&self) -> Vec<u8> {
+        let top = self
+            .genes
+            .iter()
+            .fold(0.0f32, |top, gene| top.max(gene.abs()));
+        let step = top.max(f32::MIN_POSITIVE) / f32::from(i16::MAX);
+        let mut bytes = step.to_le_bytes().to_vec();
+        for gene in &self.genes {
+            bytes.extend(((gene / step).round() as i16).to_le_bytes());
+        }
+        bytes
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
