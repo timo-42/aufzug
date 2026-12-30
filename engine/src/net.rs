@@ -1,0 +1,268 @@
+//! The network of the strongest bot. It sees more than the evolved brain and is
+//! taught by the search in `bot`, which in turn thinks with it.
+use crate::brain::{ALL, Mind, Round, TRUMPS, bits, legal};
+use crate::game::SEATS;
+
+pub const STATE: usize = 30;
+pub const CARD: usize = 18;
+pub const HIDDEN: usize = 32;
+pub const BID: usize = 18;
+pub const BID_HIDDEN: usize = 16;
+/// Weights are stored input by input, so that sums run over whole hidden layers.
+pub const PLAY_GENES: usize = HIDDEN * (STATE + CARD) + HIDDEN + CARD;
+pub const GENES: usize = PLAY_GENES + BID_HIDDEN * BID + BID_HIDDEN + BID;
+
+#[derive(Clone, Debug)]
+pub struct Net {
+    pub genes: Vec<f32>,
+}
+
+pub fn bend(x: f32) -> f32 {
+    x.max(0.1 * x)
+}
+
+fn mix<const H: usize>(layer: &mut [f32; H], weights: &[f32], input: &[f32]) {
+    for (column, x) in weights.as_chunks::<H>().0.iter().zip(input) {
+        for (sum, weight) in layer.iter_mut().zip(column) {
+            *sum += weight * x;
+        }
+    }
+}
+
+fn dot(weights: &[f32], input: &[f32]) -> f32 {
+    weights.iter().zip(input).map(|(w, x)| w * x).sum()
+}
+
+/// What the seat to move sees, for the whole hand and for every allowed card.
+pub fn look_at(round: &Round, state: &mut [f32; STATE], mut each: impl FnMut(u8, &[f32; CARD])) {
+    let seat = round.turn;
+    let hand = round.hands[seat];
+    let options = legal(hand);
+    let left = hand.count_ones() as f32;
+    let unseen = ALL & !hand & !round.seen;
+    let hidden = (unseen.count_ones() as f32).max(1.0);
+    let trumps_out = (unseen & TRUMPS).count_ones() as f32;
+    let need_of = |s: usize| f32::from(round.bids[s] - round.won[s]);
+    let need = need_of(seat);
+    let followers = SEATS - 1 - round.on_table;
+    // The chance that one follower with this many cards holds no trump.
+    let mut no_trump = 1.0f32;
+    let share = 1.0 - trumps_out / hidden;
+    let mut free_of_trump = 1.0;
+    for _ in 0..left as usize {
+        no_trump *= share;
+    }
+    let mut wanted = 0.0;
+    for other in 1..SEATS {
+        let s = (seat + other) % SEATS;
+        let need = need_of(s);
+        wanted += need.max(0.0);
+        if other <= followers && !round.void[s] {
+            free_of_trump *= no_trump;
+        }
+        let at = 18 + (other - 1) * 4;
+        state[at] = need.clamp(-3.0, 6.0) / 3.0;
+        state[at + 1] = f32::from(need <= 0.0);
+        state[at + 2] = f32::from(round.void[s]);
+        state[at + 3] = f32::from(round.on_table > 0 && round.best_seat == s);
+    }
+    let mut chance = [0.0f32; 52];
+    let (mut future, mut strong, mut sure) = (0.0, 0.0, 0.0);
+    for card in bits(hand) {
+        let higher = (unseen >> card).count_ones() as f32;
+        let one = 1.0 - higher / hidden;
+        let cube = one * one * one;
+        chance[card as usize] = one;
+        future += cube;
+        strong += cube * cube * one * one;
+        sure += f32::from(higher == 0.0);
+    }
+    state[..18].copy_from_slice(&[
+        1.0,
+        need.clamp(-3.0, 6.0) / 3.0,
+        (need / left).clamp(-1.0, 1.5),
+        f32::from(need <= 0.0),
+        f32::from(need >= left),
+        (wanted + need.max(0.0) - left) / left.max(3.0),
+        followers as f32 / 3.0,
+        f32::from(followers == 0),
+        f32::from(followers == 3),
+        left / 12.0,
+        trumps_out / 13.0,
+        (hand & TRUMPS).count_ones() as f32 / left,
+        (future - need).clamp(-4.0, 4.0) / 3.0,
+        (strong - need).clamp(-4.0, 4.0) / 3.0,
+        sure / left,
+        f32::from(round.best.max(0)) / 51.0,
+        f32::from(round.best >= 39),
+        no_trump,
+    ]);
+    let lowest = options.trailing_zeros() as u8;
+    let highest = 63 - options.leading_zeros() as u8;
+    let over = (options >> (round.best + 1)) << (round.best + 1);
+    let cheapest = if over == 0 {
+        99
+    } else {
+        over.trailing_zeros() as u8
+    };
+    for card in bits(options) {
+        let one = chance[card as usize];
+        let cube = one * one * one;
+        let beats = card as i8 > round.best;
+        let mut take = f32::from(beats);
+        for _ in 0..followers {
+            take *= one;
+        }
+        let safe = if card >= 39 {
+            take
+        } else {
+            take * free_of_trump
+        };
+        let after = need - safe - (future - cube);
+        let higher = (unseen >> card).count_ones() as f32;
+        let wants = f32::from(need > 0.0);
+        each(
+            card,
+            &[
+                take,
+                f32::from(beats),
+                one,
+                cube,
+                after.clamp(-3.0, 3.0) / 3.0,
+                after.abs().min(3.0) / 3.0,
+                (hand & ((1 << card) - 1)).count_ones() as f32 / left,
+                (hand >> card).count_ones() as f32 / left,
+                f32::from(card >= 39),
+                f32::from(card) / 51.0,
+                safe,
+                f32::from(higher == 0.0),
+                safe * wants,
+                safe * (1.0 - wants),
+                higher.min(8.0) / 8.0,
+                f32::from(card == lowest),
+                f32::from(card == highest),
+                f32::from(card == cheapest),
+            ],
+        );
+    }
+}
+
+/// What a seat sees when it announces.
+pub fn weigh(hand: u64, trump_card: u8, place: usize, sum: i32) -> [f32; BID] {
+    let cards = hand.count_ones() as f32;
+    let unseen = ALL & !hand & !(1 << trump_card);
+    let hidden = unseen.count_ones() as f32;
+    let (mut p1, mut p3, mut p8, mut t1, mut t3, mut sure) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for card in bits(hand) {
+        let higher = (unseen >> card).count_ones() as f32;
+        let one = 1.0 - higher / hidden;
+        let cube = one * one * one;
+        sure += f32::from(higher == 0.0);
+        if card >= 39 {
+            t1 += one;
+            t3 += cube;
+        } else {
+            p1 += one;
+            p3 += cube;
+            p8 += cube * cube * one * one;
+        }
+    }
+    let trumps = (hand & TRUMPS).count_ones() as f32;
+    let before = (sum as f32 - cards / 4.0 * place as f32) / 4.0;
+    [
+        1.0,
+        p1 / 4.0,
+        p3 / 4.0,
+        p8 / 4.0,
+        t1 / 4.0,
+        t3 / 4.0,
+        trumps / 4.0,
+        trumps / cards,
+        cards / 12.0,
+        f32::from(trumps == 0.0),
+        f32::from(place == 0),
+        f32::from(place == 3),
+        place as f32 / 3.0,
+        before,
+        f32::from(place == 3) * before,
+        f32::from(trump_card - 39) / 12.0,
+        sure / 4.0,
+        (hand >> 33 & 63).count_ones() as f32 / 4.0,
+    ]
+}
+
+impl Net {
+    pub fn new(genes: Vec<f32>) -> Self {
+        assert_eq!(genes.len(), GENES);
+        Self { genes }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let genes = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b));
+        Self::new(genes.collect())
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.genes.iter().flat_map(|g| g.to_le_bytes()).collect()
+    }
+}
+
+impl Mind for Net {
+    fn values(&self, round: &Round, mut look: impl FnMut(u8, f32)) {
+        let mut state = [0.0; STATE];
+        let mut cards = [[0.0; CARD]; 13];
+        let mut names = [0; 13];
+        let mut count = 0;
+        look_at(round, &mut state, |card, input| {
+            (names[count], cards[count]) = (card, *input);
+            count += 1;
+        });
+        let mut base = [0.0; HIDDEN];
+        mix(&mut base, &self.genes[..HIDDEN * STATE], &state);
+        let weights = &self.genes[HIDDEN * STATE..HIDDEN * (STATE + CARD)];
+        let out = &self.genes[HIDDEN * (STATE + CARD)..PLAY_GENES];
+        for (card, input) in names.iter().zip(&cards).take(count) {
+            let mut layer = base;
+            mix(&mut layer, weights, input);
+            let deep: f32 = layer.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
+            look(*card, deep + dot(&out[HIDDEN..], input));
+        }
+    }
+
+    fn expect(&self, hand: u64, trump_card: u8, place: usize, sum: i32) -> f32 {
+        let input = weigh(hand, trump_card, place, sum);
+        let genes = &self.genes[PLAY_GENES..];
+        let mut layer = [0.0; BID_HIDDEN];
+        mix(&mut layer, &genes[..BID_HIDDEN * BID], &input);
+        let out = &genes[BID_HIDDEN * BID..];
+        let deep: f32 = layer.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
+        (deep + dot(&out[BID_HIDDEN..], &input)).clamp(0.0, hand.count_ones() as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::deal;
+
+    #[test]
+    fn a_network_only_values_allowed_cards() {
+        let net = Net::from_bytes(include_bytes!("champion.net"));
+        let mut rng = fastrand::Rng::with_seed(3);
+        for cards in 3..=12 {
+            let (round, trump_card) = deal(cards, 0, &mut rng);
+            let mut valued = 0;
+            net.values(&round, |card, value| {
+                assert!(value.is_finite());
+                valued |= 1 << card;
+            });
+            assert_eq!(valued, legal(round.hands[0]));
+            let expected = net.expect(round.hands[0], trump_card, 0, 0);
+            assert!((0.0..=cards as f32).contains(&expected));
+        }
+    }
+}
