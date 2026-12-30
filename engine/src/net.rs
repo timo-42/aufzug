@@ -3,13 +3,20 @@
 use crate::brain::{ALL, Mind, Round, TRUMPS, bits, legal};
 use crate::game::SEATS;
 
-pub const STATE: usize = 30;
+/// Numbers about the table, then a count of the own cards of every rank.
+const PLAIN: usize = 34;
+/// Ranks of trumps and of other cards, by how many unseen cards are higher.
+const TRUMP_RANKS: usize = 12;
+const RANKS: usize = TRUMP_RANKS + 22;
+pub const STATE: usize = PLAIN + RANKS;
 pub const CARD: usize = 18;
 pub const HIDDEN: usize = 32;
+pub const DEEP: usize = 16;
 pub const BID: usize = 18;
 pub const BID_HIDDEN: usize = 16;
 /// Weights are stored input by input, so that sums run over whole hidden layers.
-pub const PLAY_GENES: usize = HIDDEN * (STATE + CARD) + HIDDEN + CARD;
+/// Inputs to the first layer, first to second layer with its offsets, output.
+pub const PLAY_GENES: usize = HIDDEN * (STATE + CARD) + DEEP * (HIDDEN + 1) + DEEP + CARD;
 pub const GENES: usize = PLAY_GENES + BID_HIDDEN * BID + BID_HIDDEN + BID;
 
 #[derive(Clone, Debug)]
@@ -23,6 +30,9 @@ pub fn bend(x: f32) -> f32 {
 
 fn mix<const H: usize>(layer: &mut [f32; H], weights: &[f32], input: &[f32]) {
     for (column, x) in weights.as_chunks::<H>().0.iter().zip(input) {
+        if *x == 0.0 {
+            continue;
+        }
         for (sum, weight) in layer.iter_mut().zip(column) {
             *sum += weight * x;
         }
@@ -33,7 +43,7 @@ fn dot(weights: &[f32], input: &[f32]) -> f32 {
     weights.iter().zip(input).map(|(w, x)| w * x).sum()
 }
 
-/// What the seat to move sees, for the whole hand and for every allowed card.
+/// What the seat to move sees, for the whole hand and for every distinct card.
 pub fn look_at(round: &Round, state: &mut [f32; STATE], mut each: impl FnMut(u8, &[f32; CARD])) {
     let seat = round.turn;
     let hand = round.hands[seat];
@@ -66,10 +76,19 @@ pub fn look_at(round: &Round, state: &mut [f32; STATE], mut each: impl FnMut(u8,
         state[at + 2] = f32::from(round.void[s]);
         state[at + 3] = f32::from(round.on_table > 0 && round.best_seat == s);
     }
+    state[PLAIN..].fill(0.0);
     let mut chance = [0.0f32; 52];
     let (mut future, mut strong, mut sure) = (0.0, 0.0, 0.0);
     for card in bits(hand) {
-        let higher = (unseen >> card).count_ones() as f32;
+        let higher = (unseen >> card).count_ones();
+        let rank = if card >= 39 {
+            (higher as usize).min(TRUMP_RANKS - 1)
+        } else {
+            let others = (unseen & !TRUMPS) >> card;
+            TRUMP_RANKS + (others.count_ones() as usize).min(RANKS - TRUMP_RANKS - 1)
+        };
+        state[PLAIN + rank] += 0.5;
+        let higher = higher as f32;
         let one = 1.0 - higher / hidden;
         let cube = one * one * one;
         chance[card as usize] = one;
@@ -97,6 +116,17 @@ pub fn look_at(round: &Round, state: &mut [f32; STATE], mut each: impl FnMut(u8,
         f32::from(round.best >= 39),
         no_trump,
     ]);
+    let above_best = if round.on_table == 0 {
+        0
+    } else {
+        (unseen >> round.best).count_ones()
+    } as f32;
+    state[30..PLAIN].copy_from_slice(&[
+        hidden / 40.0,
+        above_best / hidden,
+        above_best.min(8.0) / 8.0,
+        f32::from(round.on_table > 0 && above_best == 0.0),
+    ]);
     let lowest = options.trailing_zeros() as u8;
     let highest = 63 - options.leading_zeros() as u8;
     let over = (options >> (round.best + 1)) << (round.best + 1);
@@ -105,7 +135,7 @@ pub fn look_at(round: &Round, state: &mut [f32; STATE], mut each: impl FnMut(u8,
     } else {
         over.trailing_zeros() as u8
     };
-    for card in bits(options) {
+    for card in bits(round.distinct()) {
         let one = chance[card as usize];
         let cube = one * one * one;
         let beats = card as i8 > round.best;
@@ -224,12 +254,18 @@ impl Mind for Net {
         let mut base = [0.0; HIDDEN];
         mix(&mut base, &self.genes[..HIDDEN * STATE], &state);
         let weights = &self.genes[HIDDEN * STATE..HIDDEN * (STATE + CARD)];
-        let out = &self.genes[HIDDEN * (STATE + CARD)..PLAY_GENES];
+        let (second, out) =
+            self.genes[HIDDEN * (STATE + CARD)..PLAY_GENES].split_at(DEEP * (HIDDEN + 1));
+        let (second, offsets) = second.split_at(DEEP * HIDDEN);
         for (card, input) in names.iter().zip(&cards).take(count) {
             let mut layer = base;
             mix(&mut layer, weights, input);
-            let deep: f32 = layer.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
-            look(*card, deep + dot(&out[HIDDEN..], input));
+            layer.iter_mut().for_each(|x| *x = bend(*x));
+            let mut top = [0.0; DEEP];
+            top.copy_from_slice(offsets);
+            mix(&mut top, second, &layer);
+            let deep: f32 = top.iter().zip(out).map(|(sum, w)| bend(*sum) * w).sum();
+            look(*card, deep + dot(&out[DEEP..], input));
         }
     }
 
@@ -260,7 +296,7 @@ mod tests {
                 assert!(value.is_finite());
                 valued |= 1 << card;
             });
-            assert_eq!(valued, legal(round.hands[0]));
+            assert_eq!(valued, round.distinct());
             let expected = net.expect(round.hands[0], trump_card, 0, 0);
             assert!((0.0..=cards as f32).contains(&expected));
         }

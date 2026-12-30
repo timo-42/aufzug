@@ -82,7 +82,7 @@ pub struct Round {
 
 /// Something that can value cards and hands at a glance.
 pub trait Mind {
-    /// The value of every allowed card. Values are only comparable with each other.
+    /// The value of every distinct card. Values are only comparable with each other.
     fn values(&self, round: &Round, look: impl FnMut(u8, f32));
 
     /// The number of tricks a hand should make, before rounding.
@@ -90,7 +90,7 @@ pub trait Mind {
     fn expect(&self, hand: u64, trump_card: u8, place: usize, sum: i32) -> f32;
 
     fn card(&self, round: &Round) -> u8 {
-        let options = legal(round.hands[round.turn]);
+        let options = round.distinct();
         if options & (options - 1) == 0 {
             return options.trailing_zeros() as u8;
         }
@@ -111,6 +111,26 @@ pub trait Mind {
 }
 
 impl Round {
+    /// The allowed cards of the seat to move, without those that are as good as
+    /// the next lower one: nothing that others may hold lies between them.
+    pub fn distinct(&self) -> u64 {
+        let hand = self.hands[self.turn];
+        let mut between = ALL & !hand & !self.seen;
+        if self.best >= 0 {
+            between |= 1 << self.best;
+        }
+        let mut distinct = 0;
+        let mut last = 0u64;
+        for card in bits(legal(hand)) {
+            let below = (1u64 << card) - 1;
+            if last == 0 || between & below & !(last - 1) != 0 {
+                distinct |= 1 << card;
+            }
+            last = 1 << card;
+        }
+        distinct
+    }
+
     pub fn play(&mut self, card: u8) {
         let seat = self.turn;
         self.hands[seat] &= !(1 << card);
@@ -186,7 +206,6 @@ impl Mind for Brain {
     fn values(&self, round: &Round, mut look: impl FnMut(u8, f32)) {
         let seat = round.turn;
         let hand = round.hands[seat];
-        let options = legal(hand);
         let left = hand.count_ones() as f32;
         let unseen = ALL & !hand & !round.seen;
         let hidden = unseen.count_ones() as f32;
@@ -233,7 +252,7 @@ impl Mind for Brain {
             chance[card as usize] = one;
             future += one * one * one;
         }
-        for card in bits(options) {
+        for card in bits(round.distinct()) {
             let one = chance[card as usize];
             let beats = card as i8 > round.best;
             let mut take = f32::from(beats);

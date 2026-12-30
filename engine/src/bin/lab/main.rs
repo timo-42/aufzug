@@ -8,8 +8,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("evolve") => evolve::run(&args[1..]),
-        Some("school") => school::run(&args[1..]),
+        Some("collect") => school::collect(&args[1..]),
+        Some("train") => school::teach(&args[1..]),
         Some("arena") => arena::run(&args[1..]),
-        _ => eprintln!("usage: lab evolve <folder> <generations> | lab arena <matches> <a> <b> …"),
+        _ => eprintln!(
+            "usage: lab evolve | collect | train | arena, see the comments in src/bin/lab"
+        ),
     }
 }

@@ -14,7 +14,7 @@ enum Player {
     Net(Skill, Net),
 }
 
-/// `old`, or `<brain file>[,samples=0][,noise=1][,forget=0.5][,misjudge=1][,blunder=0.1][,deaf]`.
+/// `old`, or `<brain file>[,effort=0][,noise=1][,forget=0.5][,misjudge=1][,blunder=0.1][,deaf]`.
 fn player(text: &str) -> Player {
     if text == "old" {
         return Player::Old;
@@ -26,12 +26,16 @@ fn player(text: &str) -> Player {
         let (key, value) = part.split_once('=').unwrap_or((part, "0"));
         let number: f32 = value.parse().expect("number");
         match key {
-            "samples" => skill.samples = number as usize,
+            "effort" => skill.effort = number as usize,
+            "crowd" => skill.crowd = number as usize,
+            "sure" => skill.sure = number,
             "trust" => skill.trust = number,
             "pool" => skill.pool = number as usize,
             "ambition" => skill.ambition = number,
             "doubt" => skill.doubt = number,
             "envy" => skill.envy = number,
+            "instinct" => skill.instinct = number,
+            "wobble" => skill.wobble = number,
             "noise" => skill.noise = number,
             "forget" => skill.forget = number,
             "misjudge" => skill.misjudge = number,
@@ -48,7 +52,7 @@ fn player(text: &str) -> Player {
 }
 
 /// Average points per match, rival points, share of wins, hit announcements, slowest move.
-fn duel(challenger: &Player, rival: &Player, matches: usize) -> [f64; 7] {
+fn duel(challenger: &Player, rivals: &[Player], matches: usize) -> [f64; 7] {
     let all = parallel(matches, |i| {
         // The same cards four times, so that every seat gets each hand once.
         let deal = (i / SEATS) as u64;
@@ -63,7 +67,13 @@ fn duel(challenger: &Player, rival: &Player, matches: usize) -> [f64; 7] {
             }
             let own = game.turn == seat;
             let start = Instant::now();
-            match if own { challenger } else { rival } {
+            let left = (game.turn + SEATS - seat) % SEATS;
+            let player = match left {
+                0 => challenger,
+                // Rivals of several kinds take turns next to the challenger.
+                _ => &rivals[(left + i / SEATS) % rivals.len()],
+            };
+            match player {
                 Player::Net(skill, net) => {
                     let action = choose(&game, *skill, net, &mut rng);
                     game.act(action).expect("allowed move");
@@ -122,13 +132,13 @@ fn duel(challenger: &Player, rival: &Player, matches: usize) -> [f64; 7] {
     result
 }
 
-/// `lab arena <matches> <rival> <challenger> …`
+/// `lab arena <matches> <rival>[+<rival>…] <challenger> …`
 pub fn run(args: &[String]) {
     let matches: usize = args[0].parse().expect("matches");
-    let rival = player(&args[1]);
+    let rivals: Vec<Player> = args[1].split('+').map(player).collect();
     println!("points rivals   lead ±err  wins  hits  ms/move slowest  player");
     for name in &args[2..] {
-        let r = duel(&player(name), &rival, matches);
+        let r = duel(&player(name), &rivals, matches);
         let short = name.rsplit('/').next().unwrap_or(name);
         println!(
             "{:6.1} {:6.1} {:6.1} {:4.1} {:4.0}% {:4.0}% {:7.2} {:7.1}  {short}",
