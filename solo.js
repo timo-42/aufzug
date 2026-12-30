@@ -26,7 +26,12 @@ function openTable() {
     }
     show();
   };
-  setInterval(() => solo.tick() && show(), 100);
+  setInterval(() => {
+    const start = performance.now();
+    const changed = solo.tick();
+    solo.pace(performance.now() - start);
+    if (changed) show();
+  }, 100);
   setTimeout(() => socket.onopen());
   return socket;
 }

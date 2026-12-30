@@ -7,6 +7,8 @@ use std::time::Duration;
 
 const PLAYER: &str = "player";
 const TICK: Duration = Duration::from_millis(100);
+/// The longest a move should take, in milliseconds.
+const SLOW: f64 = 100.0;
 /// More virtual time than any wait between two moves of the player.
 const REPLAY_TICKS: usize = 10 * 60 * 10;
 
@@ -82,6 +84,20 @@ impl Solo {
         self.table.tick(self.now)
     }
 
+    /// Tells how many milliseconds the last tick took. On a slow phone the bots
+    /// then think less, so that no move takes much longer than a tenth of a second.
+    pub fn pace(&mut self, spent: f64) {
+        let effort = self.table.effort as f64;
+        let wish = if spent > SLOW {
+            effort * 0.8 * SLOW / spent
+        } else if spent > 0.2 * SLOW && spent < 0.5 * SLOW {
+            effort + 1.0
+        } else {
+            return;
+        };
+        self.table.effort = (wish as usize).clamp(1, crate::bot::BEST.effort);
+    }
+
     /// The same state message that a server sends.
     pub fn view(&self) -> String {
         self.table.view(PLAYER).to_string()
@@ -109,7 +125,9 @@ impl Solo {
     fn forget_old_match(&mut self) {
         let sit = self.log.commands.iter().rfind(|c| c["type"] == "sit");
         let commands = [sit.cloned(), Some(json!({"type": "start"}))];
+        let effort = self.table.effort;
         *self = Self::new(self.log.seed.wrapping_add(1));
+        self.table.effort = effort;
         for command in commands.iter().flatten() {
             self.apply(command);
         }
@@ -119,6 +137,23 @@ impl Solo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bots_think_less_on_a_slow_phone_and_recover() {
+        let mut solo = Solo::new(1);
+        let full = solo.table.effort;
+        solo.pace(400.0);
+        let less = solo.table.effort;
+        assert!(less > 0 && less <= full / 4, "{less} of {full}");
+        solo.pace(1.0);
+        assert_eq!(solo.table.effort, less);
+        for _ in 0..1000 {
+            solo.pace(30.0);
+        }
+        assert_eq!(solo.table.effort, full);
+        solo.pace(1e9);
+        assert_eq!(solo.table.effort, 1);
+    }
 
     fn state(solo: &Solo) -> Value {
         serde_json::from_str(&solo.view()).expect("state")

@@ -61,6 +61,8 @@ pub struct Table {
     last_company: Duration,
     rng: fastrand::Rng,
     net: Champion,
+    /// How much the bots think, see `Skill::effort`.
+    pub effort: usize,
     /// The luck of the bots in this match. It depends on the number of moves
     /// only, so a repeated match goes on in the same way.
     bot_seed: u64,
@@ -79,6 +81,7 @@ impl Table {
             last_company: now,
             rng,
             net: Champion::new(),
+            effort: bot::BEST.effort,
             bot_seed: 0,
             bot_moves: Vec::new(),
             known_moves: VecDeque::new(),
@@ -261,7 +264,11 @@ impl Table {
                 let action = known.unwrap_or_else(|| {
                     let seed = self.bot_seed.wrapping_add(self.bot_moves.len() as u64);
                     let mut rng = fastrand::Rng::with_seed(seed);
-                    bot::choose(game, bot::BEST, &self.net, &mut rng)
+                    let skill = bot::Skill {
+                        effort: self.effort,
+                        ..bot::BEST
+                    };
+                    bot::choose(game, skill, &self.net, &mut rng)
                 });
                 if game.act(action).is_err() {
                     // Only a damaged save holds a move against the rules.

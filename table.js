@@ -36,6 +36,14 @@ export class Solo {
         return this;
     }
     /**
+     * Tells how many milliseconds the last tick took. On a slow phone the bots
+     * then think less, so that no move takes much longer than a tenth of a second.
+     * @param {number} spent
+     */
+    pace(spent) {
+        wasm.solo_pace(this.__wbg_ptr, spent);
+    }
+    /**
      * Repeats a saved match. Returns nothing if it does not fit this version of the game.
      * @param {string} saved
      * @returns {Solo | undefined}
