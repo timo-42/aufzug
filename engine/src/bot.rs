@@ -313,16 +313,14 @@ impl View {
             }
             round.turn = (self.dealer + 1) % SEATS;
         }
-        if skill.wobble <= 0.0 {
-            round.finish(minds);
-            return self.worth(&round, skill);
-        }
         let mut rng = fastrand::Rng::with_seed(luck);
         while round.hands[round.turn] != 0 {
-            let card = if round.turn == self.seat {
-                minds[self.seat].card(&round)
+            let mind = minds[round.turn];
+            let wobble = mind.slip().unwrap_or(skill.wobble);
+            let card = if round.turn == self.seat || wobble <= 0.0 {
+                mind.card(&round)
             } else {
-                wobbly(&round, skill.wobble, minds[round.turn], &mut rng)
+                wobbly(&round, wobble, mind, &mut rng)
             };
             round.play(card);
         }

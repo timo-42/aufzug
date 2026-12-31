@@ -112,6 +112,11 @@ pub trait Mind {
         }
     }
 
+    /// How unpredictably this one plays, in points, if that is known.
+    fn slip(&self) -> Option<f32> {
+        None
+    }
+
     /// The number of tricks a hand should make, before rounding.
     /// `place` counts the seats that announced before and `sum` their tricks.
     fn expect(&self, hand: u64, trump_card: u8, place: usize, sum: i32) -> f32;

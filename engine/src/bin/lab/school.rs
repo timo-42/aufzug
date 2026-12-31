@@ -178,6 +178,14 @@ enum Guest<'a> {
 }
 
 impl Mind for Guest<'_> {
+    fn slip(&self) -> Option<f32> {
+        match self {
+            Guest::Pupil(_) => None,
+            Guest::Net(_, slip) | Guest::Brain(_, slip) => Some(slip.max(0.3)),
+            Guest::Old(_) => Some(2.0),
+        }
+    }
+
     fn values(&self, round: &Round, look: impl FnMut(u8, f32)) {
         match self {
             Guest::Pupil(net) | Guest::Net(net, _) => net.values(round, look),
@@ -259,12 +267,14 @@ pub fn collect(args: &[String]) {
         let mut game = Game::new(rng.fork());
         let last = &brains[brains.len() - 1];
         let mut guests = [Guest::Pupil(&net); SEATS];
-        for guest in &mut guests[1..] {
-            *guest = match rng.u32(..20) {
-                0..9 => Guest::Pupil(&net),
-                9..12 => Guest::Net(&net, 0.0),
-                12..15 => Guest::Net(&net, 0.5 + 2.5 * rng.f32()),
-                15..18 => Guest::Brain(&brains[rng.usize(..brains.len())], rng.f32()),
+        // One person and three bots, as in the game. Sometimes two people.
+        let people = if rng.u32(..5) == 0 { 2 } else { 1 };
+        for guest in &mut guests[..people] {
+            *guest = match rng.u32(1..20) {
+                1..4 => Guest::Pupil(&net),
+                4..7 => Guest::Net(&net, 0.0),
+                7..12 => Guest::Net(&net, 0.5 + 3.5 * rng.f32()),
+                12..17 => Guest::Brain(&brains[rng.usize(..brains.len())], 2.0 * rng.f32()),
                 _ => Guest::Old(last),
             };
         }
