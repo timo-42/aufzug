@@ -59,7 +59,7 @@ pub const BEST: Skill = Skill {
     crowd: 4,
     sure: 2.5,
     ambition: 0.0,
-    instinct: 1.0,
+    instinct: 2.5,
     wobble: 0.5,
     slip: 0.0,
     noise: 0.0,
